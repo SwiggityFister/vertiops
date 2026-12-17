@@ -1,0 +1,6 @@
+apiVersion: v2
+name: vertiops
+description: VertiOps - vertiport operations demo platform (pads, bookings, live METAR weather)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

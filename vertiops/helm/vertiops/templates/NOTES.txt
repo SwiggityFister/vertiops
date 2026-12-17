@@ -1,0 +1,9 @@
+VertiOps is deploying to namespace {{ .Release.Namespace }}.
+
+Watch it come up:
+  kubectl get pods -n {{ .Release.Namespace }} -w
+
+Get the public IP of the ops dashboard (may take a minute):
+  kubectl get svc ops-ui -n {{ .Release.Namespace }}
+
+Then open http://<EXTERNAL-IP>/  (API docs: pads-api has /docs via port-forward)

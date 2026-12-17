@@ -1,0 +1,38 @@
+# Container registry for pads-api and weather-api, e.g. acrvertiops12345.azurecr.io
+image:
+  registry: ""
+  tag: latest
+  pullPolicy: IfNotPresent
+
+padsApi:
+  replicas: 2
+  resources:
+    requests: { cpu: 50m, memory: 96Mi }
+    limits:   { cpu: 250m, memory: 192Mi }
+
+weatherApi:
+  replicas: 2
+  stations: "WMKK,WMSA"        # KLIA, Subang
+  maxWindKt: 25                # illustrative GO/NO-GO thresholds, not operational limits
+  maxGustKt: 30
+  resources:
+    requests: { cpu: 50m, memory: 96Mi }
+    limits:   { cpu: 250m, memory: 192Mi }
+
+opsUi:
+  replicas: 2
+  image: nginxinc/nginx-unprivileged:1.27-alpine
+  serviceType: LoadBalancer
+  resources:
+    requests: { cpu: 20m, memory: 32Mi }
+    limits:   { cpu: 100m, memory: 64Mi }
+
+postgres:
+  enabled: true                # in-cluster for the lab; Azure Database for PostgreSQL in production
+  image: postgres:16-alpine
+  storage: 1Gi
+  storageClass: ""             # "" = cluster default (managed-csi on AKS)
+  password: ""                 # empty = generate once and keep on upgrades
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits:   { cpu: 500m, memory: 512Mi }

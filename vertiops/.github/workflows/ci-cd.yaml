@@ -1,0 +1,102 @@
+name: ci-cd
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: false      # never cancel a deploy halfway
+
+env:
+  HELM_RELEASE: vertiops
+  NAMESPACE: vertiops
+
+jobs:
+  build-and-scan:
+    name: Build & scan (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [pads-api, weather-api]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lint Dockerfile (hadolint)
+        run: docker run --rm -i hadolint/hadolint < services/${{ matrix.service }}/Dockerfile
+
+      - name: Build image
+        run: docker build -t ${{ matrix.service }}:ci services/${{ matrix.service }}
+
+      - name: Install Trivy
+        run: curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+
+      - name: Scan image (fail on fixable CRITICAL, report HIGH)
+        run: |
+          trivy image --severity HIGH --ignore-unfixed --exit-code 0 ${{ matrix.service }}:ci
+          trivy image --severity CRITICAL --ignore-unfixed --exit-code 1 ${{ matrix.service }}:ci
+
+  helm-lint:
+    name: Helm lint & render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - run: helm lint helm/vertiops --strict --set image.registry=example.azurecr.io
+      - run: helm template vertiops helm/vertiops --set image.registry=example.azurecr.io > /dev/null
+
+  deploy:
+    name: Deploy to AKS
+    needs: [build-and-scan, helm-lint]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production          # approval gate + OIDC subject "environment:production"
+    permissions:
+      contents: read
+      id-token: write                # needed for OIDC login to Azure
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure login (OIDC, no stored secrets)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build and push images to ACR
+        run: |
+          az acr login --name ${{ vars.ACR_NAME }}
+          REG=${{ vars.ACR_NAME }}.azurecr.io
+          for svc in pads-api weather-api; do
+            docker build -t $REG/$svc:${{ github.sha }} services/$svc
+            docker push $REG/$svc:${{ github.sha }}
+          done
+
+      - uses: azure/setup-helm@v4
+
+      - name: Connect to AKS
+        uses: azure/aks-set-context@v4
+        with:
+          resource-group: ${{ vars.AKS_RESOURCE_GROUP }}
+          cluster-name: ${{ vars.AKS_NAME }}
+
+      - name: Helm upgrade (rolls back automatically on failure)
+        run: |
+          helm upgrade --install $HELM_RELEASE helm/vertiops \
+            --namespace $NAMESPACE --create-namespace \
+            --set image.registry=${{ vars.ACR_NAME }}.azurecr.io \
+            --set image.tag=${{ github.sha }} \
+            --wait --atomic --timeout 10m
+
+      - name: Show what's running
+        run: |
+          kubectl get pods,svc -n $NAMESPACE
+          helm history $HELM_RELEASE -n $NAMESPACE

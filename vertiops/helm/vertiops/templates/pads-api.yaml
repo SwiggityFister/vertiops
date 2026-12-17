@@ -1,0 +1,82 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: pads-api
+  labels:
+    app: pads-api
+    {{- include "vertiops.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: pads-api
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pads-api
+  labels:
+    app: pads-api
+    {{- include "vertiops.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.padsApi.replicas }}
+  selector:
+    matchLabels:
+      app: pads-api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  template:
+    metadata:
+      labels:
+        app: pads-api
+        {{- include "vertiops.labels" . | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: /metrics
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "vertiops.podSecurity" . | nindent 8 }}
+      {{- include "vertiops.spread" "pads-api" | nindent 6 }}
+      containers:
+        - name: pads-api
+          image: {{ include "vertiops.image" (list . "pads-api") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - containerPort: 8000
+          env:
+            - name: APP_VERSION
+              value: {{ .Values.image.tag | quote }}
+            {{- if .Values.postgres.enabled }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef: { name: postgres-auth, key: database-url }
+            {{- end }}
+          readinessProbe:
+            httpGet: { path: /readyz, port: 8000 }
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8000 }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.padsApi.resources | nindent 12 }}
+          securityContext:
+            {{- include "vertiops.containerSecurity" . | nindent 12 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: pads-api
+  labels:
+    {{- include "vertiops.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: pads-api

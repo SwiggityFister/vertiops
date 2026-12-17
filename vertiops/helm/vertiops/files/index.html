@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VertiOps – Vertiport Operations</title>
+<style>
+  body { font-family: system-ui, -apple-system, Segoe UI, sans-serif; margin: 0; background: #f4f6f9; color: #1c2430; }
+  header { background: #12324f; color: #fff; padding: 16px 24px; }
+  header h1 { margin: 0; font-size: 20px; }
+  header p { margin: 4px 0 0; font-size: 13px; opacity: .8; }
+  main { max-width: 1100px; margin: 0 auto; padding: 20px; display: grid; gap: 20px; }
+  section { background: #fff; border-radius: 8px; padding: 16px 20px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 8px; border-bottom: 1px solid #e6e9ee; }
+  .weather { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+  .card { border: 1px solid #e6e9ee; border-radius: 8px; padding: 12px; font-size: 13px; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-weight: 600; font-size: 12px; }
+  .GO { background: #dff5e3; color: #17692b; } .NO-GO { background: #fde2e1; color: #9b1c1c; } .UNKNOWN { background: #eee; color: #555; }
+  .available { color: #17692b; } .occupied { color: #a15c00; } .closed { color: #9b1c1c; }
+  form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; font-size: 13px; }
+  label { display: flex; flex-direction: column; gap: 4px; }
+  input, select, button { font: inherit; padding: 6px 8px; }
+  button { background: #12324f; color: #fff; border: 0; border-radius: 4px; cursor: pointer; }
+  #msg { font-size: 13px; margin-top: 8px; }
+  code { font-size: 12px; color: #555; }
+</style>
+</head>
+<body>
+<header>
+  <h1>VertiOps – Vertiport Operations</h1>
+  <p>Demo platform on Azure Kubernetes Service. Fictional vertiports; live METAR weather. Not for operational use.</p>
+</header>
+<main>
+  <section>
+    <h2>Weather (live METAR)</h2>
+    <div id="weather" class="weather">Loading…</div>
+  </section>
+  <section>
+    <h2>Pads</h2>
+    <table><thead><tr><th>Pad</th><th>Vertiport</th><th>Status</th><th>Change</th></tr></thead><tbody id="pads"></tbody></table>
+  </section>
+  <section>
+    <h2>Book a landing / take-off slot (UTC)</h2>
+    <form id="book">
+      <label>Pad <select id="pad"></select></label>
+      <label>Callsign <input id="callsign" value="9M-VTX" required></label>
+      <label>Start (UTC) <input id="start" type="datetime-local" required></label>
+      <label>End (UTC) <input id="end" type="datetime-local" required></label>
+      <button type="submit">Book slot</button>
+    </form>
+    <div id="msg"></div>
+  </section>
+  <section>
+    <h2>Bookings</h2>
+    <table><thead><tr><th>#</th><th>Pad</th><th>Callsign</th><th>Start (UTC)</th><th>End (UTC)</th><th></th></tr></thead><tbody id="bookings"></tbody></table>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  const body = r.status === 204 ? null : await r.json().catch(() => null);
+  if (!r.ok) throw new Error((body && (typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail))) || r.statusText);
+  return body;
+}
+
+async function loadWeather() {
+  try {
+    const list = await api("/api/weather");
+    $("weather").innerHTML = list.map(w => `
+      <div class="card">
+        <strong>${esc(w.icao)}</strong> <span class="badge ${esc(w.decision)}">${esc(w.decision)}</span>
+        ${w.stale ? '<span class="badge UNKNOWN">stale</span>' : ''}
+        <div>Category: ${esc(w.flight_category ?? "–")} · Wind: ${esc(w.wind_kt ?? "–")} kt${w.gust_kt ? " G" + esc(w.gust_kt) : ""} · Vis: ${esc(w.visibility_sm ?? "–")} SM</div>
+        ${w.reasons && w.reasons.length ? `<div>${esc(w.reasons.join("; "))}</div>` : ""}
+        <div><code>${esc(w.raw ?? w.error ?? "")}</code></div>
+      </div>`).join("");
+  } catch (e) { $("weather").textContent = "Weather unavailable: " + e.message; }
+}
+
+async function loadPads() {
+  const pads = await api("/api/pads");
+  $("pads").innerHTML = pads.map(p => `
+    <tr><td>${esc(p.id)}</td><td>${esc(p.vertiport)} – ${esc(p.name)}</td>
+    <td class="${esc(p.status)}">${esc(p.status)}</td>
+    <td><select data-pad="${esc(p.id)}">${["available","occupied","closed"].map(s => `<option ${s===p.status?"selected":""}>${s}</option>`).join("")}</select></td></tr>`).join("");
+  $("pad").innerHTML = pads.map(p => `<option value="${esc(p.id)}">${esc(p.id)}</option>`).join("");
+  document.querySelectorAll("select[data-pad]").forEach(sel => sel.onchange = async () => {
+    await api(`/api/pads/${sel.dataset.pad}`, { method: "PATCH", body: JSON.stringify({ status: sel.value }) });
+    loadPads();
+  });
+}
+
+async function loadBookings() {
+  const list = await api("/api/bookings");
+  $("bookings").innerHTML = list.map(b => `
+    <tr><td>${b.id}</td><td>${esc(b.pad_id)}</td><td>${esc(b.callsign)}</td><td>${esc(b.start_utc)}</td><td>${esc(b.end_utc)}</td>
+    <td><button data-del="${b.id}">Cancel</button></td></tr>`).join("");
+  document.querySelectorAll("button[data-del]").forEach(btn => btn.onclick = async () => {
+    await api(`/api/bookings/${btn.dataset.del}`, { method: "DELETE" });
+    loadBookings();
+  });
+}
+
+$("book").onsubmit = async (ev) => {
+  ev.preventDefault();
+  try {
+    const b = await api("/api/bookings", { method: "POST", body: JSON.stringify({
+      pad_id: $("pad").value, callsign: $("callsign").value,
+      start_utc: $("start").value + ":00Z", end_utc: $("end").value + ":00Z" }) });
+    $("msg").textContent = `Booked #${b.id} on ${b.pad_id}.`;
+    loadBookings();
+  } catch (e) { $("msg").textContent = "Rejected: " + e.message; }
+};
+
+loadWeather(); loadPads(); loadBookings();
+setInterval(loadWeather, 60000);
+</script>
+</body>
+</html>
