@@ -1,0 +1,45 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: vertiops
+  namespace: vertiops
+spec:
+  selector:
+    matchExpressions:
+      - { key: app, operator: In, values: [pads-api, weather-api] }
+  podMetricsEndpoints:
+    - targetPort: 8000
+      path: /metrics
+      interval: 30s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: vertiops-alerts
+  namespace: vertiops
+spec:
+  groups:
+    - name: vertiops
+      rules:
+        - alert: VertiOpsPodNotReady
+          expr: kube_pod_status_ready{namespace="vertiops", condition="false"} == 1
+          for: 2m
+          labels: { severity: warning }
+          annotations:
+            summary: "{{ $labels.pod }} has been not ready for 2 minutes"
+        - alert: VertiOpsPodCrashLooping
+          expr: increase(kube_pod_container_status_restarts_total{namespace="vertiops"}[10m]) > 3
+          labels: { severity: critical }
+          annotations:
+            summary: "{{ $labels.pod }} restarted more than 3 times in 10 minutes"
+        - alert: BookingApiErrors
+          expr: sum(rate(http_requests_total{namespace="vertiops", status="5xx"}[5m])) > 0
+          for: 5m
+          labels: { severity: critical }
+          annotations:
+            summary: "pads-api is returning 5xx errors"
+        - alert: WeatherFeedFailing
+          expr: increase(weather_upstream_errors_total[10m]) > 3
+          labels: { severity: warning }
+          annotations:
+            summary: "METAR weather API calls are failing; dashboard showing stale data"
